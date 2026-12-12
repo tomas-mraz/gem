@@ -25,6 +25,7 @@ pub const Config = struct {
 pub const HostImpl = if (ash.is_android) ash.AndroidHost else ash.DesktopHost;
 
 const max_frame_time_s: f64 = 1.0 / 30.0;
+/// Logged only with `ash.log_microstutter`, see there.
 const dt_spike_log_above_s: f64 = 0.020;
 pub const max_sub_steps: u32 = 5;
 
@@ -166,7 +167,7 @@ pub const Engine = struct {
 
         var clamped = raw;
         if (clamped > max_frame_time_s) clamped = max_frame_time_s;
-        if (raw > dt_spike_log_above_s) {
+        if (ash.log_microstutter and raw > dt_spike_log_above_s) {
             std.log.debug("frame time spike: raw={d:.2}ms clamped={d:.2}ms", .{ raw * 1000.0, clamped * 1000.0 });
         }
 
