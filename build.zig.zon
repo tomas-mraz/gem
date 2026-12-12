@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .vulkan_ash = .{
-            .url = "git+https://github.com/tomas-mraz/vulkan-ash.git#8986a69789006650779bee17ad173d8c34326f4e",
-            .hash = "vulkan_ash-0.0.0-iHm2WwcsAgD56p0vBtcBvadOTy1GN12McHnww0M_h5hH",
+            .url = "git+https://github.com/tomas-mraz/vulkan-ash.git#4820e7553067c1c13e85b4d5b19bcd57cd5c2e9b",
+            .hash = "vulkan_ash-0.0.0-iHm2WxQuAgAmKWAHdiE2i8mZdy2Ivv_-L_mcz581A7xI",
         },
     },
     .paths = .{
