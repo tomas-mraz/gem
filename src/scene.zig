@@ -39,7 +39,10 @@ pub const Renderer = struct {
 /// long-lived resources. enter runs every time the scene becomes active;
 /// reset transient state there. update returns true to ask the manager to
 /// transition out of the scene (the scene typically also emits an event).
-/// exit runs before deactivation, unload before unregistration. actions
+/// exit runs before deactivation, unload when the manager stops running; at the
+/// end of the application both come after the device is gone, so they must not
+/// touch the GPU. Between enter and exit the renderer may be destroyed and
+/// created again (Android in the background). actions
 /// returns the scene's action bindings. renderer returns the GPU-side
 /// renderer the scene owns.
 pub const Scene = struct {

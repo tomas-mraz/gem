@@ -38,19 +38,10 @@ pub const SceneManager = struct {
     }
 
     pub fn deinit(self: *SceneManager) void {
-        if (self.current) |reg| {
-            reg.scene.exit(self.engine);
-            self.current = null;
-        }
-
+        // The scenes themselves may be gone already, see `run`.
         var it = self.scenes.iterator();
         while (it.next()) |entry| {
             const reg = entry.value_ptr.*;
-            self.destroyRenderer(reg);
-            if (reg.loaded) {
-                reg.scene.unload(self.engine);
-                reg.loaded = false;
-            }
 
             var rit = reg.routes.iterator();
             while (rit.next()) |route| {
@@ -117,9 +108,29 @@ pub const SceneManager = struct {
         self.close_requested = true;
     }
 
+    /// Runs until the application is closed. The registered scenes must stay
+    /// valid during this call only: whether it succeeds or fails, they are
+    /// exited and unloaded when it returns and not used any more.
     pub fn run(self: *SceneManager, start_scene_id: []const u8) !void {
+        defer self.releaseScenes();
         try self.prepareStart(start_scene_id);
         try self.engine.session.run(self);
+    }
+
+    /// Exits the current scene and unloads all of them.
+    fn releaseScenes(self: *SceneManager) void {
+        if (self.current) |reg| {
+            reg.scene.exit(self.engine);
+            self.current = null;
+        }
+        var it = self.scenes.iterator();
+        while (it.next()) |entry| {
+            const reg = entry.value_ptr.*;
+            self.destroyRenderer(reg);
+            if (!reg.loaded) continue;
+            reg.scene.unload(self.engine);
+            reg.loaded = false;
+        }
     }
 
     fn prepareStart(self: *SceneManager, id: []const u8) !void {
@@ -237,6 +248,9 @@ pub const SceneManager = struct {
 
     pub fn createSized(self: *SceneManager, session: *ash.Session, extent: ash.vk.Extent2D) !void {
         const reg = self.current orelse return;
+        // While starting, a failure makes the session destroy the device
+        // without calling destroyOnce.
+        errdefer if (!session.running) self.destroyRenderer(reg);
         try self.ensureRendererSized(reg, session, extent);
     }
 
@@ -244,11 +258,10 @@ pub const SceneManager = struct {
         if (self.current) |reg| self.destroyRendererSized(reg);
     }
 
+    /// The device is going away, which does not have to be the end: Android
+    /// takes the surface from an application in the background. The current
+    /// scene therefore stays, and createOnce rebuilds its renderer.
     pub fn destroyOnce(self: *SceneManager) void {
-        if (self.current) |reg| {
-            reg.scene.exit(self.engine);
-            self.current = null;
-        }
         var it = self.scenes.iterator();
         while (it.next()) |entry| self.destroyRenderer(entry.value_ptr.*);
     }
@@ -282,3 +295,135 @@ pub const SceneManager = struct {
         try self.current.?.renderer.draw(session, frame);
     }
 };
+
+// -- tests --------------------------------------------------------------------
+
+/// Scene and renderer counting the calls.
+const FakeScene = struct {
+    loads: u32 = 0,
+    exits: u32 = 0,
+    unloads: u32 = 0,
+    once: u32 = 0,
+    sized: u32 = 0,
+    fail_sized: bool = false,
+
+    fn cast(ptr: *anyopaque) *FakeScene {
+        return @ptrCast(@alignCast(ptr));
+    }
+    fn scene(self: *FakeScene) Scene {
+        return .{ .ptr = self, .vtable = &.{
+            .load = load,
+            .enter = enter,
+            .update = update,
+            .exit = exit,
+            .unload = unload,
+            .actions = actions,
+            .renderer = renderer,
+        } };
+    }
+    fn load(ptr: *anyopaque, _: *Engine) anyerror!void {
+        cast(ptr).loads += 1;
+    }
+    fn enter(_: *anyopaque, _: *Engine) anyerror!void {}
+    fn update(_: *anyopaque, _: *Engine) bool {
+        return false;
+    }
+    fn exit(ptr: *anyopaque, _: *Engine) void {
+        cast(ptr).exits += 1;
+    }
+    fn unload(ptr: *anyopaque, _: *Engine) void {
+        cast(ptr).unloads += 1;
+    }
+    fn actions(_: *anyopaque) ActionMap {
+        return .{ .digital = &.{} };
+    }
+    fn renderer(ptr: *anyopaque) Renderer {
+        return .{ .ptr = ptr, .vtable = &.{
+            .createOnce = createOnce,
+            .createSized = createSized,
+            .destroySized = destroySized,
+            .destroyOnce = destroyOnce,
+            .draw = draw,
+        } };
+    }
+    fn createOnce(ptr: *anyopaque, _: *ash.Session) anyerror!void {
+        cast(ptr).once += 1;
+    }
+    fn createSized(ptr: *anyopaque, _: *ash.Session, _: ash.vk.Extent2D) anyerror!void {
+        if (cast(ptr).fail_sized) return error.TestFailure;
+        cast(ptr).sized += 1;
+    }
+    fn destroySized(ptr: *anyopaque) void {
+        cast(ptr).sized -= 1;
+    }
+    fn destroyOnce(ptr: *anyopaque) void {
+        cast(ptr).once -= 1;
+    }
+    fn draw(_: *anyopaque, _: *ash.Session, _: *const ash.Frame) anyerror!void {}
+};
+
+test "the current scene survives a lost surface" {
+    if (ash.is_android) return error.SkipZigTest;
+    const engine = try Engine.init(std.testing.allocator, .{});
+    defer engine.deinit();
+    const manager = &engine.scene_manager;
+    const extent: ash.vk.Extent2D = .{ .width = 1, .height = 1 };
+
+    var fake: FakeScene = .{};
+    try manager.register("fake", fake.scene());
+    try manager.prepareStart("fake");
+    try manager.createOnce(&engine.session);
+    try manager.createSized(&engine.session, extent);
+
+    manager.destroySized();
+    manager.destroyOnce();
+    try std.testing.expectEqual(0, fake.once);
+    try std.testing.expectEqual(0, fake.exits);
+
+    try manager.createOnce(&engine.session);
+    try manager.createSized(&engine.session, extent);
+    try std.testing.expect(manager.current != null);
+    try std.testing.expectEqual(1, fake.once);
+    try std.testing.expectEqual(1, fake.sized);
+
+    manager.releaseScenes();
+    try std.testing.expectEqual(FakeScene{ .loads = 1, .exits = 1, .unloads = 1 }, fake);
+}
+
+test "a failed start leaves no renderer behind" {
+    if (ash.is_android) return error.SkipZigTest;
+    const engine = try Engine.init(std.testing.allocator, .{});
+    defer engine.deinit();
+    const manager = &engine.scene_manager;
+
+    var fake: FakeScene = .{ .fail_sized = true };
+    try manager.register("fake", fake.scene());
+    try manager.prepareStart("fake");
+    defer manager.releaseScenes();
+    try manager.createOnce(&engine.session);
+    try std.testing.expectError(error.TestFailure, manager.createSized(&engine.session, .{ .width = 1, .height = 1 }));
+    try std.testing.expectEqual(0, fake.once);
+}
+
+test "scenes are not used after a failed run" {
+    if (ash.is_android) return error.SkipZigTest;
+    const engine = try Engine.init(std.testing.allocator, .{});
+
+    // A host which fails to start, like SDL without a Vulkan driver.
+    var vtable = engine.session.host.vtable.*;
+    vtable.start = struct {
+        fn start(_: *anyopaque) anyerror!void {
+            return error.TestFailure;
+        }
+    }.start;
+    engine.session.host.vtable = &vtable;
+
+    var fake: FakeScene = .{};
+    try engine.scene_manager.register("fake", fake.scene());
+    try std.testing.expectError(error.TestFailure, engine.scene_manager.run("fake"));
+    const released: FakeScene = .{ .loads = 1, .exits = 1, .unloads = 1 };
+    try std.testing.expectEqual(released, fake);
+
+    engine.deinit();
+    try std.testing.expectEqual(released, fake);
+}
