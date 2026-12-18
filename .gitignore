@@ -5,6 +5,8 @@
 *.so
 *.dylib
 *.spv
+# gem.text ships its shaders precompiled (zig build shaders)
+!src/text/shaders/*.spv
 *.apk
 
 # Zig
