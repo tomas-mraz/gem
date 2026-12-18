@@ -37,6 +37,9 @@ pub const SceneManager = @import("scene_manager.zig").SceneManager;
 
 pub const sdl_input = @import("sdl_input.zig");
 
+/// Font layout (glyphs, kerning, positions) and MSDF text rendering.
+pub const text = @import("text/root.zig");
+
 test {
     std.testing.refAllDecls(@This());
 }

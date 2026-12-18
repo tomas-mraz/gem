@@ -33,4 +33,17 @@ pub fn build(b: *std.Build) void {
     const test_run = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run gem tests");
     test_step.dependOn(&test_run.step);
+
+    // The text shaders ship precompiled (src/text/shaders/*.spv) so that
+    // packages using gem do not need a GLSL compiler. After editing the GLSL
+    // run `zig build shaders` (needs glslangValidator) and commit the .spv.
+    const shaders_step = b.step("shaders", "Recompile src/text/shaders/*.{vert,frag} to SPIR-V");
+    const update_shaders = b.addUpdateSourceFiles();
+    for ([_][]const u8{ "text.vert", "text.frag" }) |name| {
+        const cmd = b.addSystemCommand(&.{ "glslangValidator", "-V", "-o" });
+        const spv = cmd.addOutputFileArg(b.fmt("{s}.spv", .{name}));
+        cmd.addFileArg(b.path(b.fmt("src/text/shaders/{s}", .{name})));
+        update_shaders.addCopyFileToSource(spv, b.fmt("src/text/shaders/{s}.spv", .{name}));
+    }
+    shaders_step.dependOn(&update_shaders.step);
 }
